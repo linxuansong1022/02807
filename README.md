@@ -14,9 +14,7 @@ This repository prepares Music4All-Onion listening events and track metadata for
 ├── docs/
 │   └── project.pdf                  # Course project specification
 ├── notebooks/
-│   ├── 01_data_preparation.ipynb    # Prepared data inspection and figures
-│   ├── 02_data_splitting.ipynb      # Candidate cutoffs and split design
-│   └── 03_retrieval.ipynb           # Candidate-pool validation and retrieval benchmark
+│   └── cold_start_retrieval.ipynb   # Data, temporal split, and retrieval validation
 ├── scripts/
 │   ├── download_data.py             # Download and verify source files
 │   ├── prepare_data.py              # Prepare analysis tables and user samples
@@ -115,7 +113,7 @@ Python callers can import `evaluate` from `scripts.evaluate` and pass the predic
 
 ## Validate the candidate pool and benchmark retrieval
 
-The [retrieval notebook](notebooks/03_retrieval.ipynb) reads one fixed [validation snapshot](validation/retrieval_snapshot.json). It includes all 15 tag trials, all 72 retrieval benchmarks, listener metrics and fallback groups. The notebook checks the snapshot digest and can run without the local data or reports.
+The retrieval sections of the [project notebook](notebooks/cold_start_retrieval.ipynb) use one [fixed validation snapshot](validation/retrieval_snapshot.json) containing all 15 tag trials, all 72 benchmarks, listener metrics and fallback groups. The notebook verifies its SHA-256 digest before displaying results.
 
 To repeat the experiment after verifying the prepared data and fixed split, run:
 
@@ -135,17 +133,13 @@ Neighbor Recall@50 uses each query's exact positive top list as its denominator 
 
 For downstream clustering, align `pool.scores(neighbors)` with `pool.user_ids`. In this experiment the content pool is the first `min(content_count, 1000)` users from `ranked, content_count = pool.rank(neighbors)`. Any remaining ranks are activity fills with zero content score. The fixed results evaluate the candidate pool on validation. The full-system comparison requires D's clustering and fusion.
 
-## Open the notebooks
+## Open the notebook
 
-After preprocessing, launch JupyterLab with the `notebook` dependency group.
+Open the [executed notebook](notebooks/cold_start_retrieval.ipynb) to view all results. To rerun every cell, prepare the data first. To replay retrieval alone, run the setup cell and continue at **Training index and tag selection**.
 
 ```bash
-uv run --locked --group notebook jupyter lab
+uv run --locked --group notebook jupyter lab notebooks/cold_start_retrieval.ipynb
 ```
-
-- Inspect the prepared data, samples, and figures in the [data preparation notebook](notebooks/01_data_preparation.ipynb).
-- Compare training cutoffs and evaluation windows in the [temporal split notebook](notebooks/02_data_splitting.ipynb).
-- Review candidate-pool validation and the retrieval figures in the [retrieval notebook](notebooks/03_retrieval.ipynb).
 
 ## Generated outputs
 
