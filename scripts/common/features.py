@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 import json
+from operator import index
 from pathlib import Path
 
 import duckdb
@@ -121,6 +122,7 @@ def load_interactions(root: Path = ROOT) -> tuple[csr_matrix, list[str], list[st
 
 def load_track_features(
     weighting: str = "binary", root: Path = ROOT, *, training_ids: Sequence[str] | None = None,
+    min_df: int = 1,
 ) -> tuple[dict[str, csr_matrix], dict[str, list[str]], list[str]]:
     """Return CSR matrices and ordered track IDs by split, plus the ordered tag vocabulary.
 
@@ -129,10 +131,20 @@ def load_track_features(
     log((1 + N) / (1 + df)) + 1 as IDF, where N counts tagged training tracks
     and df counts training tracks with the tag. Normalize each nonempty TF-IDF
     row to unit L2 norm after dropping tags outside the training vocabulary.
+    Keep tags with positive weights in at least min_df distinct training
+    tracks. N includes all originally tagged training tracks at every threshold.
     Pass the training IDs returned by load_interactions to check alignment.
     """
     if weighting not in WEIGHTINGS:
         raise ValueError(f"Choose a tag weighting from {', '.join(WEIGHTINGS)}.")
+    if isinstance(min_df, (bool, np.bool_)):
+        raise ValueError("min_df must be a positive integer.")
+    try:
+        min_df = index(min_df)
+    except TypeError as error:
+        raise ValueError("min_df must be a positive integer.") from error
+    if min_df < 1:
+        raise ValueError("min_df must be a positive integer.")
     with duckdb.connect(config={"threads": 4}) as db:
         tracks = _track_index(db, root)
         if training_ids is not None and list(training_ids) != tracks["train"]:
@@ -164,7 +176,8 @@ def load_track_features(
             CREATE TEMP TABLE vocabulary AS
             SELECT tag, row_number() OVER (ORDER BY tag) - 1 AS col, count(*) AS df
             FROM split_tags WHERE split = 'train' AND weight > 0 GROUP BY tag
-        """)
+            HAVING count(*) >= ?
+        """, [min(min_df, len(tracks["train"]) + 1)])
         documents = db.execute("SELECT tag, df FROM vocabulary ORDER BY col").fetchall()
         vocabulary = [tag for tag, _ in documents]
         if len(set(vocabulary)) != len(vocabulary):

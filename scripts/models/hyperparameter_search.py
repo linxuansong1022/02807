@@ -111,12 +111,12 @@ def _ridge_worker(root: Path, run: Path, options: dict) -> None:
     validation = load_npz(cache / "validation.npz")
     targets = track_factors[info["usable_rows"]]
     penalty = options["ridge_lambda"]
+    solver = options.get("solver", {
+        "atol": ridge.DEFAULTS["atol"], "btol": ridge.DEFAULTS["btol"], "iter_lim": LSQR_LIMIT,
+    })
     start = perf_counter()
     try:
-        weights, diagnostics = ridge.fit_weights(
-            train, targets, regularization=penalty, atol=ridge.DEFAULTS["atol"],
-            btol=ridge.DEFAULTS["btol"], iter_lim=LSQR_LIMIT,
-        )
+        weights, diagnostics = ridge.fit_weights(train, targets, regularization=penalty, **solver)
     except RuntimeError as error:
         _write_json(run / "result.json", {
             "error": str(error), "ridge_seconds": perf_counter() - start, "ridge_peak_mib": _peak_mib(),
