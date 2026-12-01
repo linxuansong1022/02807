@@ -25,7 +25,8 @@ VOCABULARY = "ridge_vocabulary.json"
 CONFIG = "ridge_config.json"
 
 
-def _read_factors(path: Path, id_column: str, dimension: int) -> tuple[list[str], np.ndarray]:
+def read_factors(path: Path, id_column: str, dimension: int) -> tuple[list[str], np.ndarray]:
+    """Read ordered factor IDs and check exported vector shape, dtype, and finiteness."""
     table = pq.read_table(path, columns=[id_column, "factors"])
     column = table["factors"].combine_chunks()
     if table[id_column].type != pa.string() or column.type != pa.list_(pa.float32(), dimension):
@@ -37,6 +38,10 @@ def _read_factors(path: Path, id_column: str, dimension: int) -> tuple[list[str]
     if not np.isfinite(factors).all():
         raise ValueError(f"Nonfinite factors in {path.name}.")
     return ids, factors
+
+
+# Preserve the factor reader used by the fusion pipeline.
+_read_factors = read_factors
 
 
 def fit_weights(
@@ -99,6 +104,41 @@ def rank_tracks(
     return ranked_users, ranked_scores, peak_bytes
 
 
+def _read_mapping(models: Path, als_hashes: dict[str, str], feature_hash: str) -> dict:
+    config = json.loads((models / CONFIG).read_text(encoding="utf-8"))
+    if config["als_sha256"] != als_hashes or config["track_metadata_sha256"] != feature_hash:
+        raise ValueError("Saved Ridge mapping was built with different ALS artifacts or track metadata.")
+    for name in (WEIGHTS, VOCABULARY):
+        if artifact_sha256(models / name) != config["ridge_sha256"][name]:
+            raise ValueError(f"{name} does not match the saved Ridge configuration.")
+    return config
+
+
+def _training_split(config: dict) -> dict:
+    return {
+        "dataset": config["dataset"],
+        "training_cutoff_exclusive": config["training_cutoff_exclusive"],
+        "eligible_users": config["counts"]["eligible_users"],
+        **config["counts"]["train"],
+    }
+
+
+def verify_ridge_export(split: str, root: Path = ROOT) -> dict:
+    """Verify the frozen mapping, ALS inputs, embeddings, and predictions for a split."""
+    if split not in SPLITS:
+        raise ValueError("Select validation or test.")
+    models = root / "data/models"
+    als, als_hashes = verify_als_export(models)
+    config = _read_mapping(models, als_hashes, artifact_sha256(root / "data/processed/tracks.parquet"))
+    split_config = json.loads((root / "data/splits/split_config.json").read_text(encoding="utf-8"))
+    if config["training_split"] != als["training_split"] or config["training_split"] != _training_split(split_config):
+        raise ValueError("ALS and Ridge must come from the current training split.")
+    for path in (models / f"ridge_{split}_factors.parquet", root / "data/predictions" / f"ridge_{split}.parquet"):
+        if artifact_sha256(path) != config["ridge_sha256"][path.name]:
+            raise ValueError(f"{path.name} does not match the saved Ridge configuration.")
+    return config
+
+
 def generate_ridge(
     split: str = "validation", root: Path = ROOT, *,
     weighting: str | None = None, regularization: float | None = None,
@@ -119,12 +159,7 @@ def generate_ridge(
     als, als_hashes = verify_als_export(models)
     split_config = json.loads((splits / "split_config.json").read_text(encoding="utf-8"))
     counts = split_config["counts"]
-    training_split = {
-        "dataset": split_config["dataset"],
-        "training_cutoff_exclusive": split_config["training_cutoff_exclusive"],
-        "eligible_users": counts["eligible_users"],
-        **counts["train"],
-    }
+    training_split = _training_split(split_config)
     if als["training_split"] != training_split:
         raise ValueError("ALS factors must come from the current training split.")
 
@@ -132,19 +167,14 @@ def generate_ridge(
     if split == "test":
         if overrides:
             raise ValueError("Test uses the saved training settings. Supply solver options during validation.")
-        config = json.loads((models / CONFIG).read_text(encoding="utf-8"))
+        config = _read_mapping(models, als_hashes, feature_hash)
         settings = config["settings"]
-        if config["als_sha256"] != als_hashes or config["track_metadata_sha256"] != feature_hash:
-            raise ValueError("Saved Ridge mapping was built with different ALS artifacts or track metadata.")
-        for name in (WEIGHTS, VOCABULARY):
-            if artifact_sha256(models / name) != config["ridge_sha256"][name]:
-                raise ValueError(f"{name} does not match the saved Ridge configuration.")
     else:
         settings = DEFAULTS | overrides
 
     dimension = als["factors"]
-    user_ids, users = _read_factors(models / ALS_FILES[1], "user_id", dimension)
-    train_ids, track_targets = _read_factors(models / ALS_FILES[2], "track_id", dimension)
+    user_ids, users = read_factors(models / ALS_FILES[1], "user_id", dimension)
+    train_ids, track_targets = read_factors(models / ALS_FILES[2], "track_id", dimension)
     with duckdb.connect() as db:
         expected_users = [user for (user,) in db.execute(
             "SELECT user_id FROM read_parquet(?) ORDER BY user_id", [str(splits / "eligible_users.parquet")],
