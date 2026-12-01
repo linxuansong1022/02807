@@ -24,9 +24,10 @@ def _normalize_rows(matrix: csr_matrix) -> int:
     return len(norms) - np.count_nonzero(norms)
 
 
-def _tag_rankings(
+def tag_rankings(
     interactions: csr_matrix, training: csr_matrix, evaluation: csr_matrix, k: int, batch_size: int,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
+    """Rank evaluation tracks by cosine similarity to play-weighted user profiles."""
     evaluation = evaluation.copy()
     zero_tracks = _normalize_rows(evaluation)
     evaluation_transposed = evaluation.T.tocsr()
@@ -114,7 +115,7 @@ def generate_baselines(
     )
 
     start = perf_counter()
-    ranked_users, scores, profile = _tag_rankings(
+    ranked_users, scores, profile = tag_rankings(
         interactions, features["train"], features[split], TOP_K, batch_size,
     )
     seconds["tag_profile"] = perf_counter() - start

@@ -17,7 +17,7 @@ This project ranks potential listeners for cold-start tracks using Music4All-Oni
 │   ├── 01_data_preparation.ipynb    # Prepared data inspection and figures
 │   ├── 02_data_splitting.ipynb      # Temporal split and sparse feature diagnostics
 │   ├── 03_baselines.ipynb           # Baseline diagnostics, validation, and test results
-│   ├── 04_als_ridge.ipynb           # ALS factors, Ridge diagnostics, validation, and test results
+│   ├── 04_als_ridge.ipynb           # Reference ALS + Ridge, validation tuning, and original test results
 │   └── 05_fusion.ipynb              # Listener clustering, fusion weights, and ablation results
 ├── scripts/
 │   ├── data/
@@ -35,6 +35,7 @@ This project ranks potential listeners for cold-start tracks using Music4All-Oni
 │   │   ├── baselines.py             # Generate shared baseline recommendations
 │   │   ├── clustering.py            # Weighted k-means and cluster scores for candidate listeners
 │   │   ├── fusion.py                # Combine pool, cluster, and Ridge scores and run the ablations
+│   │   ├── model_selection.py       # Run and cache validation-only model comparisons
 │   │   └── ridge.py                 # Fit the collaborative mapping and rank cold-start tracks
 │   ├── retrieval.py                 # Exact Jaccard and MinHash LSH (C)
 │   ├── retrieval_data.py            # Tag sets and split tables for retrieval (C)
@@ -159,7 +160,7 @@ The command writes three Git-ignored files under `data/models/`. Both Parquet fi
 | `als_track_factors.parquet` | `track_id` as string, `factors` as a fixed-size float32 list |
 | `als_config.json` | Training parameters, fit time, verified training split, and required SHA-256 hashes for both factor files |
 
-Each list contains 64 values with the defaults. The notebook trains ALS only when all three artifacts are absent. An existing export must be complete and pass both SHA-256 checks before the notebook displays its fit time, storage, and factor norms. [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
+Each list contains 64 values with the defaults. The notebook verifies the complete original export before displaying its fit time, storage, and factor norms. [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
 
 ## Run ALS + Ridge
 
@@ -230,7 +231,7 @@ for method in baseline_random baseline_most_active baseline_tag_profile ridge; d
 done
 ```
 
-The commands write four test prediction files in `data/predictions/` and `ridge_test_factors.parquet` in `data/models/`. Ridge also records test diagnostics and output hashes in `ridge_config.json`. To reproduce the notebook tables using the frozen mapping, run only the Test Evaluation cells in notebook 03 and then notebook 04. [Baselines notebook](notebooks/03_baselines.ipynb) · [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
+The commands write four test prediction files in `data/predictions/` and `ridge_test_factors.parquet` in `data/models/`. Ridge also records test diagnostics and output hashes in `ridge_config.json`. In notebook 04, run the first setup cell, Reference Model Evaluation, and Held-out Test Evaluation to verify and score the original exports. [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
 
 ## Open the notebooks
 
@@ -243,7 +244,7 @@ uv run --locked --group notebook jupyter lab
 - Inspect the prepared data, samples, and figures in the [data preparation notebook](notebooks/01_data_preparation.ipynb).
 - Compare training cutoffs and evaluation windows, then examine the matrices built from the fixed split. [Temporal split notebook](notebooks/02_data_splitting.ipynb)
 - Compare the three shared baselines on validation and test. [Baselines notebook](notebooks/03_baselines.ipynb)
-- Inspect ALS factors and compare Ridge metrics on validation and test. [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
+- Inspect the original model and its held-out test results, then compare hyperparameters and MinDF thresholds on validation. The complete trial record is saved in the notebook. Re-execution uses the verified `data/models/model_selection/` cache and computes missing trials there. [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
 - Compare clustering settings, fusion weights, and the ablation variants. [Fusion notebook](notebooks/05_fusion.ipynb)
 
 ## Generated outputs
