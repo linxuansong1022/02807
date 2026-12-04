@@ -9,8 +9,6 @@ Cold-start listener ranking on the [Music4All-Onion v2](https://zenodo.org/recor
 ├── pyproject.toml                   # Python dependencies and notebook group
 ├── uv.lock                          # Locked dependency versions
 ├── .python-version                  # Python 3.14
-├── docs/
-│   └── project.pdf                  # Course project specification
 ├── notebooks/                       # Project notebooks
 │   ├── 01_data_preparation.ipynb    # Standalone data download, cleaning, and sampling
 │   ├── 02_collaborative_mapping.ipynb  # Splits, sparse features, baselines, ALS + Ridge, and experiments
@@ -74,5 +72,3 @@ Launch JupyterLab from the repository root to run or inspect the four notebooks 
 ```bash
 uv run --locked --group notebook jupyter lab
 ```
-
-> All generated data (`data/`) and run outputs (`reports/`) are local and excluded from Git via `.gitignore`.
