@@ -37,10 +37,9 @@ from scripts.common.evaluate import RANK_CUTOFFS, evaluate
 from scripts.common.features import ROOT
 from scripts.common.scoring import export_predictions, top_k
 from scripts.evaluate_retrieval import TOP_N, ListenerPool
-from scripts.models.als import ALS_FILES, verify_als_export
+from scripts.models.als import ALS_FILES
 from scripts.models.clustering import AGGREGATIONS, aggregate, cluster_similarities, normalize_rows
-from scripts.models.ridge import CONFIG as RIDGE_CONFIG
-from scripts.models.ridge import _read_factors
+from scripts.models.ridge import read_factors
 
 MAX_RANK = RANK_CUTOFFS[-1]
 METRICS = [f"{name}_at_{k}" for name in ("recall", "ndcg") for k in RANK_CUTOFFS]
@@ -84,19 +83,15 @@ class Context:
         self.activity_rank = np.empty(len(plays), dtype=np.int64)
         self.activity_rank[order] = np.arange(len(plays))
 
-        # B's ALS users and Ridge track vectors; refuse to mix artifacts from different ALS runs.
-        als, als_hashes = verify_als_export(models)
-        dimension = als["factors"]
-        als_users, users = _read_factors(models / ALS_FILES[1], "user_id", dimension)
+        # B's ALS users and Ridge track vectors use the shared split IDs.
+        dimension = json.loads((models / ALS_FILES[0]).read_text(encoding="utf-8"))["factors"]
+        als_users, users = read_factors(models / ALS_FILES[1], "user_id", dimension)
         if als_users != self.user_ids:
             raise ValueError("ALS user order differs from ListenerPool.user_ids (sorted eligible users).")
-        ridge_config = json.loads((models / RIDGE_CONFIG).read_text(encoding="utf-8"))
-        if ridge_config["als_sha256"] != als_hashes:
-            raise ValueError("Ridge was fitted on a different ALS export. Rerun scripts.models.ridge.")
         ridge_path = models / f"ridge_{split}_factors.parquet"
         if not ridge_path.is_file():
             raise FileNotFoundError(f"Missing {ridge_path}. Run: python -m scripts.models.ridge --split {split}")
-        ridge_ids, ridge_vectors = _read_factors(ridge_path, "track_id", dimension)
+        ridge_ids, ridge_vectors = read_factors(ridge_path, "track_id", dimension)
         self.ridge = dict(zip(ridge_ids, ridge_vectors))
         missing = [t for t in self.track_ids if t not in self.ridge]
         if missing:

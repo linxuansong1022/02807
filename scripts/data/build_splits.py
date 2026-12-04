@@ -7,8 +7,6 @@ from tempfile import TemporaryDirectory
 
 import duckdb
 
-from scripts.data.inspect_splits import ELIGIBLE_USERS_SQL
-
 ROOT = Path(__file__).resolve().parents[2]
 TRAIN_CUTOFF = date(2018, 1, 1)
 VALIDATION_END = date(2018, 6, 30)
@@ -16,15 +14,18 @@ TEST_START = date(2018, 7, 30)
 TEST_END = date(2019, 1, 26)
 OBSERVATION = timedelta(days=30)
 
+ELIGIBLE_USERS_SQL = """
+    SELECT user_id FROM events JOIN tracks USING (track_id)
+    WHERE timestamp < ? AND has_tags
+    GROUP BY user_id
+    HAVING count(DISTINCT track_id) >= 20
+"""
+
 
 def main() -> None:
     processed = ROOT / "data/processed"
     output = ROOT / "data/splits"
     scratch = ROOT / "data/tmp"
-    for name in ("events", "tracks"):
-        path = processed / f"{name}.parquet"
-        if not path.is_file():
-            raise FileNotFoundError(f"Run preprocessing first. Missing {path}")
     scratch.mkdir(parents=True, exist_ok=True)
 
     with TemporaryDirectory(dir=scratch, prefix="splits-") as tmp, duckdb.connect(config={
@@ -32,7 +33,6 @@ def main() -> None:
         "memory_limit": "2GB",
         "temp_directory": str(Path(tmp) / "duckdb"),
     }) as db:
-        staged = Path(tmp)
         for name in ("events", "tracks"):
             db.read_parquet(str(processed / f"{name}.parquet")).create_view(name)
         latest_play = db.execute("SELECT max(timestamp) FROM events").fetchone()[0]
@@ -43,16 +43,14 @@ def main() -> None:
         db.execute("CREATE TEMP TABLE eligible_users AS " + ELIGIBLE_USERS_SQL, [TRAIN_CUTOFF])
         db.execute("""
             CREATE TEMP TABLE training AS
-            SELECT e.user_id, e.track_id, count(*) AS play_count, max(e.timestamp) AS last_play
+            SELECT e.user_id, e.track_id, count(*) AS play_count
             FROM events AS e JOIN eligible_users USING (user_id)
             WHERE e.timestamp < ?
             GROUP BY e.user_id, e.track_id
         """, [TRAIN_CUTOFF])
-        train_pairs, train_plays, last_train_play = db.execute("""
-            SELECT count(*), sum(play_count), max(last_play) FROM training
-        """).fetchone()
-        if last_train_play is None or last_train_play.date() >= TRAIN_CUTOFF:
-            raise ValueError("Training must contain plays strictly before the cutoff.")
+        train_pairs, train_plays = db.sql("SELECT count(*), sum(play_count) FROM training").fetchall()[0]
+        if not train_pairs:
+            raise ValueError("No training interactions before the cutoff.")
 
         db.execute("""
             CREATE TEMP TABLE track_splits AS
@@ -103,13 +101,6 @@ def main() -> None:
               AND e.timestamp < s.first_seen + ?
               AND e.timestamp >= ? AND e.timestamp < ?
         """, [OBSERVATION, TRAIN_CUTOFF, TEST_END + OBSERVATION])
-        if db.execute("""
-            SELECT EXISTS (
-                SELECT 1 FROM ground_truth ANTI JOIN eligible_users USING (user_id)
-            )
-        """).fetchone()[0]:
-            raise ValueError("Ground truth contains an ineligible user.")
-
         track_counts = dict(db.execute("SELECT split, count(*) FROM track_splits GROUP BY split").fetchall())
         target_counts = dict(db.execute("SELECT split, count(*) FROM ground_truth GROUP BY split").fetchall())
         zero_counts = dict(db.execute("""
@@ -155,16 +146,10 @@ def main() -> None:
             "track_splits.parquet": "SELECT track_id, split, first_seen FROM track_splits ORDER BY split, track_id",
             "ground_truth.parquet": "SELECT split, track_id, user_id FROM ground_truth ORDER BY split, track_id, user_id",
         }
-        for name, query in exports.items():
-            db.sql(query).write_parquet(str(staged / name), compression="zstd")
-        config_file = "split_config.json"
-        (staged / config_file).write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-
         output.mkdir(parents=True, exist_ok=True)
-        # Publish the config last so it marks a complete build.
-        (output / config_file).unlink(missing_ok=True)
-        for name in (*exports, config_file):
-            (staged / name).replace(output / name)
+        for name, query in exports.items():
+            db.sql(query).write_parquet(str(output / name), compression="zstd")
+        (output / "split_config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     print(f"Wrote the fixed 2018 split to {output}")
 

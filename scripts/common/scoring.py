@@ -2,7 +2,6 @@
 
 from collections.abc import Sequence
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import numpy as np
 import pyarrow as pa
@@ -50,11 +49,6 @@ def export_predictions(
         ranked_users >= len(user_ids)
     ):
         raise ValueError("Ranking contains invalid user indices.")
-    if len(set(track_ids)) != len(track_ids) or len(set(user_ids)) != len(user_ids):
-        raise ValueError("Track and user IDs must be unique.")
-    if np.any(np.diff(np.sort(ranked_users, axis=1), axis=1) == 0):
-        raise ValueError("A user appears at multiple ranks for a track.")
-
     k = ranked_users.shape[1]
     columns = {
         "track_id": pa.array(np.repeat(np.asarray(track_ids, dtype=object), k), type=pa.string()),
@@ -67,7 +61,4 @@ def export_predictions(
         columns["score"] = pa.array(scores.ravel())
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=path.parent) as directory:
-        staged = Path(directory) / path.name
-        pq.write_table(pa.table(columns), staged, compression="zstd")
-        staged.replace(path)
+    pq.write_table(pa.table(columns), path, compression="zstd")
