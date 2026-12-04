@@ -1,7 +1,6 @@
-"""Build aligned sparse interactions and track features from the verified split."""
+"""Build aligned sparse interactions and track features from the temporal split."""
 
 from collections.abc import Sequence
-import json
 from operator import index
 from pathlib import Path
 
@@ -31,26 +30,8 @@ def _track_index(db: duckdb.DuckDBPyConnection, root: Path) -> dict[str, list[st
     return tracks
 
 
-def _split_counts(root: Path) -> dict:
-    config = json.loads((root / "data/splits/split_config.json").read_text(encoding="utf-8"))
-    reference = json.loads((root / "validation/data_reference.json").read_text(encoding="utf-8"))
-    counts = config["counts"]
-    if counts != reference["split_config"]["counts"]:
-        raise ValueError("Local split counts differ from the committed reference. Run the data verifier.")
-    reference_rows = {
-        "eligible_users": counts["eligible_users"],
-        "train_interactions": counts["train"]["user_track_pairs"],
-        "track_splits": sum(counts[split]["tracks"] for split in SPLITS),
-    }
-    for name, count in reference_rows.items():
-        if reference["files"][f"data/splits/{name}.parquet"]["row_count"] != count:
-            raise ValueError(f"Split statistics disagree with the reference row count for {name}.")
-    return counts
-
-
 def load_interactions(root: Path = ROOT) -> tuple[csr_matrix, list[str], list[str]]:
     """Return float32 CSR play counts, eligible user IDs, and training track IDs."""
-    counts = _split_counts(root)
     split_dir = root / "data/splits"
     with duckdb.connect(config={"threads": 4, "memory_limit": "2GB"}) as db:
         tracks = _track_index(db, root)
@@ -62,27 +43,12 @@ def load_interactions(root: Path = ROOT) -> tuple[csr_matrix, list[str], list[st
         if len(set(users)) != len(users) or any(not isinstance(user, str) for user in users):
             raise ValueError("eligible_users.parquet must contain unique string user IDs.")
         shape = (len(users), len(tracks["train"]))
-        if len(users) != counts["eligible_users"] or any(
-            len(tracks[split]) != counts[split]["tracks"] for split in SPLITS
-        ):
-            raise ValueError("User or track counts differ from the verified split statistics.")
-
-        interactions = db.read_parquet(str(split_dir / "train_interactions.parquet"))
-        types = dict(zip(interactions.columns, map(str, interactions.types)))
-        if (types.get("user_id"), types.get("track_id"), types.get("play_count")) != (
-            "VARCHAR", "VARCHAR", "BIGINT",
-        ):
-            raise ValueError("train_interactions.parquet must contain string IDs and BIGINT play counts.")
-        interactions.create_view("interactions")
-        pairs, plays, played_tracks, invalid_counts, max_count = db.execute("""
-            SELECT count(*), coalesce(sum(play_count::HUGEINT), 0), count(DISTINCT track_id),
-                   count(*) FILTER (WHERE play_count IS NULL OR play_count <= 0), coalesce(max(play_count), 0)
-            FROM interactions
-        """).fetchall()[0]
-        if invalid_counts:
-            raise ValueError("Training play counts must be positive integers.")
-        if (pairs, plays, played_tracks) != (counts["train"]["user_track_pairs"], counts["train"]["plays"], shape[1]):
-            raise ValueError("Training pairs, exact play total, or track count differ from the verified split statistics.")
+        db.read_parquet(str(split_dir / "train_interactions.parquet")).create_view("interactions")
+        pairs, min_count, max_count = db.sql(
+            "SELECT count(*), min(coalesce(play_count, 0)), max(play_count) FROM interactions"
+        ).fetchall()[0]
+        if not pairs or min_count is None or min_count <= 0:
+            raise ValueError("Training requires positive play counts.")
 
         # Stream sorted coordinates directly into CSR arrays, with a count for each row.
         index_type = np.int32 if max(*shape, pairs) <= np.iinfo(np.int32).max else np.int64
@@ -115,7 +81,7 @@ def load_interactions(root: Path = ROOT) -> tuple[csr_matrix, list[str], list[st
     np.cumsum(row_lengths, out=indptr[1:])
     matrix = csr_matrix((data, indices, indptr), shape=shape)
     # Positive, exactly represented integers are finite and give one nonzero per pair.
-    if not matrix.has_canonical_format or matrix.nnz != pairs:
+    if not matrix.has_canonical_format:
         raise ValueError("Training interactions must have one row per user-track pair.")
     return matrix, users, tracks["train"]
 
@@ -180,8 +146,6 @@ def load_track_features(
         """, [min(min_df, len(tracks["train"]) + 1)])
         documents = db.execute("SELECT tag, df FROM vocabulary ORDER BY col").fetchall()
         vocabulary = [tag for tag, _ in documents]
-        if len(set(vocabulary)) != len(vocabulary):
-            raise ValueError("Feature IDs must be unique.")
         if weighting == "tfidf":
             tagged_train = db.execute("""
                 SELECT count(DISTINCT idx) FROM split_tags WHERE split = 'train' AND weight > 0

@@ -1,6 +1,6 @@
 # Music cold-start recommendation
 
-This project ranks potential listeners for cold-start tracks using Music4All-Onion listening histories and track tags. The pipeline prepares and verifies the data, builds a fixed temporal split, and uses a shared evaluator to compare random, most-active, and tag-profile baselines with ALS + Ridge.
+This project ranks potential listeners for cold-start tracks using Music4All-Onion listening histories and track tags. The pipeline prepares the data, builds a fixed temporal split, and uses a shared evaluator to compare random, most-active, and tag-profile baselines with ALS + Ridge.
 
 ## Folder structure
 
@@ -15,17 +15,13 @@ This project ranks potential listeners for cold-start tracks using Music4All-Oni
 │   └── project.pdf                  # Course project specification
 ├── notebooks/
 │   ├── 01_data_preparation.ipynb    # Prepared data inspection and figures
-│   ├── 02_data_splitting.ipynb      # Temporal split and sparse feature diagnostics
-│   ├── 03_baselines.ipynb           # Baseline diagnostics, validation, and test results
-│   ├── 04_als_ridge.ipynb           # Reference ALS + Ridge, validation tuning, and original test results
+│   ├── 02_collaborative_mapping.ipynb  # Temporal split, sparse features, models, and experiments
 │   └── 05_fusion.ipynb              # Listener clustering, fusion weights, and ablation results
 ├── scripts/
 │   ├── data/
 │   │   ├── download_data.py         # Download and verify source files
 │   │   ├── prepare_data.py          # Prepare analysis tables and user samples
-│   │   ├── inspect_splits.py        # Summarize candidate time windows
-│   │   ├── build_splits.py          # Generate the fixed temporal split
-│   │   └── verify_data.py           # Check datasets against the reference
+│   │   └── build_splits.py          # Generate the fixed temporal split
 │   ├── common/
 │   │   ├── evaluate.py              # Score ranked user recommendations
 │   │   ├── features.py              # Build aligned sparse interactions and tag features
@@ -35,7 +31,7 @@ This project ranks potential listeners for cold-start tracks using Music4All-Oni
 │   │   ├── baselines.py             # Generate shared baseline recommendations
 │   │   ├── clustering.py            # Weighted k-means and cluster scores for candidate listeners
 │   │   ├── fusion.py                # Combine pool, cluster, and Ridge scores and run the ablations
-│   │   ├── model_selection.py       # Run and cache validation-only model comparisons
+│   │   ├── model_selection.py       # Run validation-only model comparisons
 │   │   └── ridge.py                 # Fit the collaborative mapping and rank cold-start tracks
 │   ├── retrieval.py                 # Exact Jaccard and MinHash LSH (C)
 │   ├── retrieval_data.py            # Tag sets and split tables for retrieval (C)
@@ -44,8 +40,6 @@ This project ranks potential listeners for cold-start tracks using Music4All-Oni
 ├── tests/
 │   ├── test_prepare_data.py         # Verify preprocessing on synthetic data
 │   └── test_fusion.py               # Check k-means, fusion, ties, and metrics on synthetic data
-├── validation/
-│   └── data_reference.json          # Expected schemas, counts, and fingerprints
 ├── data/                            # Local datasets
 │   ├── raw/
 │   ├── processed/
@@ -72,30 +66,6 @@ The downloader fetches the listening log, tag dictionary, tag and genre TF-IDF f
 
 Preprocessing streams the listening log into Parquet, creates an analysis log starting in 2005, normalizes tags, and joins track metadata. It preserves repeated plays and keeps timestamps in the source's timezone-naive format.
 
-## Verify the data pipeline
-
-After preprocessing and [building the fixed split](#build-the-fixed-temporal-split), check the analysis tables, both user samples, and the five split files against the [committed reference](validation/data_reference.json).
-
-```bash
-uv run --locked python -m scripts.data.verify_data --check
-```
-
-The read-only command prints `PASS`, `FAIL`, or `MISSING` per file and exits with a failure status for missing files or mismatches. It compares Parquet row counts, schemas, and order-independent fingerprints, and checks the split configuration, training cutoff, and ground-truth timing. Use the locked environment because DuckDB's hash values can change across versions. [DuckDB hash documentation](https://duckdb.org/docs/2.0/sql/functions/utility#hashvalue)
-
-After an intentional data change, explicitly regenerate the reference from a complete local build and review the resulting Git diff.
-
-```bash
-uv run --locked python -m scripts.data.verify_data --write-reference
-```
-
-## Check candidate time windows
-
-```bash
-uv run --locked python -m scripts.data.inspect_splits
-```
-
-Run this after preprocessing to count eligible users and new tracks for candidate dates. It writes feasibility statistics and a data handoff without creating train, validation, or test splits.
-
 ## Build the fixed temporal split
 
 After preprocessing the full dataset, run the builder from the repository root.
@@ -116,7 +86,7 @@ Read the following local files from `data/splits/` after the command succeeds. J
 
 ## Build sparse model inputs
 
-After verifying the data, import the shared loaders from the repository root. The available tag weightings are `binary`, `weighted`, and `tfidf`.
+After building the fixed split, import the shared loaders from the repository root. The available tag weightings are `binary`, `weighted`, and `tfidf`.
 
 ```python
 from scripts.common.features import load_interactions, load_track_features
@@ -127,11 +97,11 @@ X, track_ids, vocabulary = load_track_features("tfidf", training_ids=train_ids)
 
 `R` contains raw aggregated play counts in float32 CSR format. Its rows are sorted eligible user IDs and its columns are sorted training track IDs. Each `X[split]` is a float32 CSR matrix with sorted track rows and the same sorted training tag columns. Untagged tracks and tracks with only unseen tags keep zero rows. Use these IDs to align the ALS track factors with the rows selected for Ridge.
 
-See the Shared Sparse Features section for weighting definitions, matrix sizes, construction times, and tag coverage. [Temporal split notebook](notebooks/02_data_splitting.ipynb)
+See Sparse Features in the [collaborative mapping notebook](notebooks/02_collaborative_mapping.ipynb) for weighting definitions and diagnostics.
 
 ## Run the shared baselines
 
-Build and verify the fixed split, then generate predictions from the repository root.
+Build the fixed split, then generate predictions from the repository root.
 
 ```bash
 uv run --locked python -m scripts.models.baselines --split validation
@@ -140,11 +110,11 @@ uv run --locked python -m scripts.common.evaluate --split validation --predictio
 
 The same evaluation command accepts the random and most-active prediction files. The generator writes `baseline_{random,most_active,tag_profile}_{split}.parquet` under the Git-ignored `data/predictions/` directory. Each track has 1,000 distinct eligible users at ranks 1–1,000. Most-active saves pre-cutoff play totals as scores, tag profile saves TF-IDF cosine similarities, and random uses seed 42 with a separate stream for each split. Activity and similarity ties use ascending user ID.
 
-Use `--batch-size` to adjust the number of user profiles and scores held at once. The notebook compares the three baselines in separate validation and test sections. [Baselines notebook](notebooks/03_baselines.ipynb)
+Use `--batch-size` to adjust the number of user profiles and scores held at once. The notebook compares the three baselines in separate validation and test sections.
 
 ## Train implicit ALS
 
-Build and verify the fixed split, then run CPU training from the repository root. The defaults are 64 factors, regularization 0.1, confidence scale 10, 15 iterations, and seed 42. Use `--help` for parameter overrides.
+Build the fixed split, then run CPU training from the repository root. The defaults are 64 factors, regularization 0.1, confidence scale 10, 15 iterations, and seed 42. Use `--help` for parameter overrides.
 
 ```bash
 uv run --locked python -m scripts.models.als
@@ -158,13 +128,13 @@ The command writes three Git-ignored files under `data/models/`. Both Parquet fi
 | --- | --- |
 | `als_user_factors.parquet` | `user_id` as string, `factors` as a fixed-size float32 list |
 | `als_track_factors.parquet` | `track_id` as string, `factors` as a fixed-size float32 list |
-| `als_config.json` | Training parameters, fit time, verified training split, and required SHA-256 hashes for both factor files |
+| `als_config.json` | Training parameters, fit time, and training split |
 
-Each list contains 64 values with the defaults. The notebook verifies the complete original export before displaying its fit time, storage, and factor norms. [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
+Each list contains 64 values with the defaults. The notebook displays fit time, storage, and factor norms.
 
 ## Run ALS + Ridge
 
-Use the ALS export and the verified split. Ridge verifies both ALS factor files against `factor_sha256` in `als_config.json`. Run the ALS command above to regenerate artifacts if either hash is missing or mismatched. Ridge fits the nonempty training rows with TF-IDF, regularization 1.0, and damped LSQR, then ranks the full eligible-user pool by raw dot product. Run these commands from the repository root.
+Use the ALS exports from the current split. Ridge fits the nonempty training rows with TF-IDF, regularization 1.0, and damped LSQR, then ranks the full eligible-user pool by raw dot product. Run these commands from the repository root.
 
 ```bash
 uv run --locked python -m scripts.models.ridge --split validation
@@ -177,11 +147,11 @@ Use `--help` for solver, feature weighting, and batch-size options. The notebook
 | --- | --- |
 | `data/models/ridge_weights.npy` | Float32 matrix with feature columns as rows and ALS dimensions as columns |
 | `data/models/ridge_vocabulary.json` | Ordered list of feature names matching the weight rows |
-| `data/models/ridge_config.json` | Split, settings, per-dimension LSQR diagnostics, run timings, and input/output hashes |
+| `data/models/ridge_config.json` | Split, settings, per-dimension LSQR diagnostics, and run timings |
 | `data/models/ridge_validation_factors.parquet` | String `track_id` and a fixed-size float32 `factors` list |
 | `data/predictions/ridge_validation.parquet` | String `track_id`, string `user_id`, integer `rank`, and float32 dot-product `score` |
 
-To reconstruct B-path scores for candidate pairs, join `user_id` to `als_user_factors.parquet` and `track_id` to `ridge_validation_factors.parquet`, then take the dot product of the two stored vectors. This works for any eligible user. Compare the files' SHA-256 digests with `als_sha256` and `ridge_sha256` in `ridge_config.json` before combining them.
+To reconstruct B-path scores for candidate pairs, join `user_id` to `als_user_factors.parquet` and `track_id` to `ridge_validation_factors.parquet`, then take the dot product of the two stored vectors. This works for any eligible user. Generate the Ridge mapping again after retraining ALS so both exports use the same latent space.
 
 ## Run listener clustering and fusion
 
@@ -221,7 +191,7 @@ Python callers can import `evaluate` from `scripts.common.evaluate` and pass the
 
 ## Evaluate the held-out test split
 
-After saving the validation mapping, run these commands from the repository root. The Ridge test command verifies the ALS factors and applies the saved weights and vocabulary.
+After saving the validation mapping, run these commands from the repository root. The Ridge test command applies the saved weights and vocabulary.
 
 ```bash
 uv run --locked python -m scripts.models.baselines --split test
@@ -231,7 +201,7 @@ for method in baseline_random baseline_most_active baseline_tag_profile ridge; d
 done
 ```
 
-The commands write four test prediction files in `data/predictions/` and `ridge_test_factors.parquet` in `data/models/`. Ridge also records test diagnostics and output hashes in `ridge_config.json`. In notebook 04, run the first setup cell, Reference Model Evaluation, and Held-out Test Evaluation to verify and score the original exports. [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
+The commands write four test prediction files in `data/predictions/` and `ridge_test_factors.parquet` in `data/models/`. Ridge records test diagnostics in `ridge_config.json`. The held-out test uses the frozen reference settings.
 
 ## Open the notebooks
 
@@ -242,9 +212,7 @@ uv run --locked --group notebook jupyter lab
 ```
 
 - Inspect the prepared data, samples, and figures in the [data preparation notebook](notebooks/01_data_preparation.ipynb).
-- Compare training cutoffs and evaluation windows, then examine the matrices built from the fixed split. [Temporal split notebook](notebooks/02_data_splitting.ipynb)
-- Compare the three shared baselines on validation and test. [Baselines notebook](notebooks/03_baselines.ipynb)
-- Inspect the original model and its held-out test results, then compare hyperparameters and MinDF thresholds on validation. The complete trial record is saved in the notebook. Re-execution uses the verified `data/models/model_selection/` cache and computes missing trials there. [ALS and Ridge notebook](notebooks/04_als_ridge.ipynb)
+- Compare temporal cutoffs, sparse features, baseline and ALS + Ridge results, and validation-only sensitivity and vocabulary experiments. The notebook includes the executed results and the detailed trial record. Run it from top to bottom after building the fixed split. Trial workers share temporary intermediates within each run. [Collaborative mapping notebook](notebooks/02_collaborative_mapping.ipynb)
 - Compare clustering settings, fusion weights, and the ablation variants. [Fusion notebook](notebooks/05_fusion.ipynb)
 
 ## Generated outputs
@@ -257,9 +225,9 @@ uv run --locked --group notebook jupyter lab
 | `data/processed/tracks.parquet` | Tags, weights, genres, and each track's earliest play in the full analysis log |
 | `data/processed/` | Additional feature, first-play, and descriptive statistics tables |
 | `data/samples/dev/`, `data/samples/standard/` | Nested samples of up to 2,000 and 20,000 users with complete analysis histories |
-| `reports/` | Source manifest, `data_summary.json`, `processing_complete.txt`, and figures. The optional check adds `split_feasibility.csv`, its settings, and `data_handoff.md`. |
+| `reports/` | Source manifest, `data_summary.json`, `processing_complete.txt`, and figures |
 
-Generated data and reports are Git-ignored. An existing complete source conversion can be reused on reruns. To write a fresh copy without overwriting default outputs, pass `--output-dir data/reproduced` to `python -m scripts.data.prepare_data`. The optional split check reads the default output paths.
+Generated data and reports are Git-ignored. An existing complete source conversion can be reused on reruns. To write a fresh copy without overwriting default outputs, pass `--output-dir data/reproduced` to `python -m scripts.data.prepare_data`.
 
 Track `first_seen` comes from the full analysis log, so it stays consistent across samples. Compute training activity from events before the chosen cutoff. The provided full-log statistics describe the whole dataset.
 
