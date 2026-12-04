@@ -1,6 +1,7 @@
 .DS_Store
 /data/raw/
 /data/processed/
+/data/prepared/
 /data/samples/
 /data/splits/
 /data/models/
